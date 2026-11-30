@@ -3,12 +3,14 @@ import AppKit
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem!
+    private var trackingMenus = Set<ObjectIdentifier>()
     private var overlayWindow: OverlayWindow!
     private var renderTimer: Timer?
     private var windowWatchdogTimer: Timer?
     private var lastFrameTime: CFTimeInterval = CACurrentMediaTime()
     private var lastFullscreenCheckTime: CFTimeInterval = 0
     private var hiddenByFullscreen = false
+    private var needsDisplayReconciliation = false
     private var ticksSinceLastRedraw = 0
     private var lastDemoKeyTime: CFTimeInterval = 0
     private var isPetVisible = true
@@ -27,6 +29,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         overlayWindow = OverlayWindow()
         overlayWindow.orderFrontRegardless()
         WorkModeExperience.shared.attach(to: overlayWindow)
+        overlayWindow.onMenuPresentationEnded = { [weak self] in self?.syncWindowTopmost() }
 
         let catView = overlayWindow.catView
         catView.onRequestPermission = { [weak self] in
@@ -35,9 +38,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         catView.onRightClickMenu = { [weak self] event in
             guard let self else { return }
             let menu = self.buildMenu()
-            CatMenuTracking.withTracking {
-                NSMenu.popUpContextMenu(menu, with: event, for: self.overlayWindow.catView)
-            }
+            self.overlayWindow.presentContextMenu(menu, event: event, view: self.overlayWindow.catView)
         }
         catView.onDropSkinFiles = { [weak self] urls in
             for url in urls { self?.importDroppedFile(from: url) }
@@ -76,6 +77,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         renderTimer?.invalidate()
         windowWatchdogTimer?.invalidate()
         NSWorkspace.shared.notificationCenter.removeObserver(self)
+        NotificationCenter.default.removeObserver(self)
         InputEngine.shared.flushStats()
         InputEngine.shared.stop()
     }
@@ -160,6 +162,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
             guard let self, self.isPetVisible else { return }
             let now = CACurrentMediaTime()
+            if self.needsDisplayReconciliation && !CatMenuTracking.isActive && !self.overlayWindow.catView.isDraggingOrResizing {
+                self.needsDisplayReconciliation=false
+                self.syncWindowTopmost()
+            }
             let dt = CGFloat(now - self.lastFrameTime)
             self.lastFrameTime = now
 
@@ -237,8 +243,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusItem.menu = menu
     }
 
-    func menuWillOpen(_ menu: NSMenu) { CatMenuTracking.begin() }
-    func menuDidClose(_ menu: NSMenu) { CatMenuTracking.end() }
+    func menuWillOpen(_ menu: NSMenu) {
+        if trackingMenus.insert(ObjectIdentifier(menu)).inserted { overlayWindow.beginMenuPresentation() }
+    }
+    func menuDidClose(_ menu: NSMenu) {
+        if trackingMenus.remove(ObjectIdentifier(menu)) != nil { overlayWindow.endMenuPresentation() }
+    }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
@@ -313,6 +323,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 CatSettings.shared.rotationDeg = value
                 self?.overlayWindow.catView.needsDisplay = true
             })
+        adjustmentMenu.minimumWidth=310
         adjustmentMenu.addItem(controlsItem)
         let adjustmentItem = NSMenuItem(title: tr("调整大小与方向", "Size & Direction"), action: nil, keyEquivalent: "")
         adjustmentItem.submenu = adjustmentMenu
@@ -504,6 +515,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                        name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
         nc.addObserver(self, selector: #selector(handleWorkspaceStateChanged),
                        name: NSWorkspace.didActivateApplicationNotification, object: nil)
+        nc.addObserver(self,selector:#selector(handleDisplayStateChanged),name:NSWorkspace.didWakeNotification,object:nil)
+        nc.addObserver(self,selector:#selector(handleDisplayStateChanged),name:NSWorkspace.screensDidWakeNotification,object:nil)
+        NotificationCenter.default.addObserver(self,selector:#selector(handleDisplayStateChanged),name:NSApplication.didChangeScreenParametersNotification,object:nil)
+        NotificationCenter.default.addObserver(self,selector:#selector(handleDisplayStateChanged),name:NSWindow.didChangeScreenNotification,object:overlayWindow)
+        NotificationCenter.default.addObserver(self,selector:#selector(handleDisplayStateChanged),name:NSWindow.didChangeBackingPropertiesNotification,object:overlayWindow)
 
         windowWatchdogTimer?.invalidate()
         let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
@@ -517,14 +533,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         syncWindowTopmost()
     }
 
+    @objc private func handleDisplayStateChanged() {
+        lastFrameTime=CACurrentMediaTime()
+        overlayWindow.catView.needsDisplay=true
+        // Reconcile on the next common-mode tick, once AppKit has finished the
+        // screen/backing transition. Never reorder from inside the notification.
+        needsDisplayReconciliation=true
+    }
+
     private func syncWindowTopmost() {
-        guard !CatMenuTracking.isActive, let overlayWindow, isPetVisible, !hiddenByFullscreen else { return }
+        guard !CatMenuTracking.isActive, let overlayWindow, isPetVisible, !hiddenByFullscreen,
+              !overlayWindow.catView.isDraggingOrResizing else { return }
         let s = CatSettings.shared
         let obsBg = (s.obsCaptureMode > 0 && s.obsHideDesktop)
         if obsBg { return }
-        if s.fullScreenOverlay {
-            overlayWindow.orderFrontRegardless()
-        }
+        overlayWindow.ensurePresented(shouldBeVisible: true, raise: s.fullScreenOverlay)
     }
 
     // MARK: - Launch at Login (macOS LaunchAgent — works reliably for signed & ad-hoc builds)
@@ -960,6 +983,8 @@ final class SizeDirectionMenuView: NSView {
     private let rotationSlider: NSSlider
     private let scaleLabel = NSTextField(labelWithString: "")
     private let rotationLabel = NSTextField(labelWithString: "")
+    private var rowLabels: [NSTextField] = []
+    private var resetButton: NSButton!
     private let onScale: (CGFloat) -> Void
     private let onRotation: (CGFloat) -> Void
 
@@ -969,33 +994,48 @@ final class SizeDirectionMenuView: NSView {
         self.onRotation = onRotation
         scaleSlider = NSSlider(value: Double(scale), minValue: 0.45, maxValue: 2.0, target: nil, action: nil)
         rotationSlider = NSSlider(value: Double(rotation), minValue: -180, maxValue: 180, target: nil, action: nil)
-        super.init(frame: NSRect(x: 0, y: 0, width: 292, height: 130))
-        let rows: [(String, NSSlider, NSTextField, CGFloat)] = [
-            (english ? "Size" : "大小", scaleSlider, scaleLabel, 88),
-            (english ? "Direction" : "方向", rotationSlider, rotationLabel, 40)
-        ]
-        for (title, slider, valueLabel, y) in rows {
-            let label = NSTextField(labelWithString: title)
-            label.frame = NSRect(x: 14, y: y + 15, width: 165, height: 20)
-            label.font = .menuFont(ofSize: 12)
-            addSubview(label)
-            valueLabel.frame = NSRect(x: 210, y: y + 15, width: 65, height: 20)
+        super.init(frame: NSRect(x: 0, y: 0, width: 310, height: 154))
+        autoresizingMask = [.width]
+        for (title,slider,valueLabel) in [
+            (english ? "Size" : "大小",scaleSlider,scaleLabel),
+            (english ? "Direction" : "方向",rotationSlider,rotationLabel)
+        ] {
+            let label=NSTextField(labelWithString:title)
+            label.font = .menuFont(ofSize:12)
+            label.textColor = .labelColor
+            rowLabels.append(label);addSubview(label)
             valueLabel.alignment = .right
-            valueLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+            valueLabel.font = .monospacedDigitSystemFont(ofSize:12,weight:.regular)
+            valueLabel.textColor = .secondaryLabelColor
             addSubview(valueLabel)
-            slider.frame = NSRect(x: 14, y: y - 5, width: 264, height: 22)
-            slider.isContinuous = true
-            slider.target = self
-            slider.action = #selector(sliderChanged(_:))
+            slider.isContinuous=true
+            slider.target=self;slider.action=#selector(sliderChanged(_:))
             slider.setAccessibilityLabel(title)
             addSubview(slider)
         }
-        let reset = NSButton(title: english ? "Reset size & direction" : "重置大小与方向", target: self, action: #selector(resetValues))
-        reset.bezelStyle = .rounded
-        reset.controlSize = .small
-        reset.frame = NSRect(x: 64, y: 2, width: 164, height: 24)
-        addSubview(reset)
-        updateLabels()
+        resetButton=NSButton(title:english ? "Reset size & direction":"重置大小与方向",target:self,action:#selector(resetValues))
+        resetButton.bezelStyle = .rounded;resetButton.controlSize = .small
+        addSubview(resetButton)
+        layoutControls();updateLabels()
+    }
+    override var intrinsicContentSize:NSSize {NSSize(width:310,height:154)}
+    override func layout() {super.layout();layoutControls()}
+    override func resizeSubviews(withOldSize oldSize:NSSize) {
+        super.resizeSubviews(withOldSize:oldSize);layoutControls()
+    }
+    private func layoutControls() {
+        guard rowLabels.count==2,resetButton != nil else{return}
+        let inset:CGFloat=14,width=max(1,bounds.width-2*inset)
+        let valueWidth=min(70,width*0.42)
+        let rowHeight=max(44,(bounds.height-38)/2)
+        for (i,slider,value) in [(0,scaleSlider,scaleLabel),(1,rotationSlider,rotationLabel)] {
+            let bottom:CGFloat=34+CGFloat(1-i)*rowHeight
+            rowLabels[i].frame=NSRect(x:inset,y:bottom+rowHeight-24,width:max(1,width-valueWidth-8),height:20)
+            value.frame=NSRect(x:bounds.width-inset-valueWidth,y:bottom+rowHeight-24,width:valueWidth,height:20)
+            slider.frame=NSRect(x:inset,y:bottom+4,width:width,height:22)
+        }
+        let resetWidth=min(190,width)
+        resetButton.frame=NSRect(x:(bounds.width-resetWidth)/2,y:6,width:resetWidth,height:24)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     private func updateLabels() {

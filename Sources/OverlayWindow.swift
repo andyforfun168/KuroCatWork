@@ -525,6 +525,79 @@ final class CatCanvasView: NSView {
 
 final class OverlayWindow: NSPanel {
     let catView = CatCanvasView()
+    private var menuPresentationDepth = 0
+    var onMenuPresentationEnded: (() -> Void)?
+
+    // Keep the pet and its child windows below AppKit menus as one group.
+    // Using the menu window level for the pet itself makes contextual-menu
+    // ordering ambiguous, especially after Spaces/app activation changes.
+    func beginMenuPresentation() {
+        menuPresentationDepth += 1
+        CatMenuTracking.begin()
+        refreshMenuWindowLevels()
+    }
+
+    private func refreshMenuWindowLevels() {
+        let s=CatSettings.shared
+        let target:NSWindow.Level
+        if s.obsCaptureMode>0 && s.obsHideDesktop {
+            target=NSWindow.Level(rawValue:Int(CGWindowLevelForKey(.desktopIconWindow))-1)
+        } else if s.fullScreenOverlay {
+            target=menuPresentationDepth>0 ? .statusBar:NSWindow.Level(rawValue:Int(CGWindowLevelForKey(.popUpMenuWindow)))
+        } else {target = .floating}
+        if level != target {level=target}
+        for child in childWindows ?? [] where child.level != target {child.level=target}
+    }
+
+    func endMenuPresentation() {
+        guard menuPresentationDepth > 0 else { return }
+        menuPresentationDepth -= 1
+        CatMenuTracking.end()
+        if menuPresentationDepth == 0 {
+            refreshMenuWindowLevels()
+            catView.needsDisplay = true
+            onMenuPresentationEnded?()
+        }
+    }
+
+    func presentContextMenu(_ menu: NSMenu, event: NSEvent, view: NSView) {
+        guard menuPresentationDepth==0 else { return }
+        let point=PetDisplayGeometry.menuPoint(view.window?.convertPoint(toScreen:event.locationInWindow) ?? NSEvent.mouseLocation,
+                                               frames:NSScreen.screens.map{$0.frame})
+        NSLog("KuroCatWork: menu open window=%d activeSpace=%d visible=%d level=%ld x=%.0f y=%.0f",windowNumber,isOnActiveSpace ? 1:0,isVisible ? 1:0,level.rawValue,point.x,point.y)
+        beginMenuPresentation()
+        defer {
+            endMenuPresentation()
+            NSLog("KuroCatWork: menu closed window=%d activeSpace=%d visible=%d alpha=%.2f",windowNumber,isOnActiveSpace ? 1:0,isVisible ? 1:0,alphaValue)
+        }
+        // Present in global AppKit coordinates, independent of a nonactivating
+        // source panel whose backing/Space may have just changed during a drag.
+        menu.popUp(positioning:nil,at:point,in:nil)
+    }
+
+    func showCompanionWindow(_ companion: NSWindow) {
+        guard !CatMenuTracking.isActive else { return }
+        // AppKit detaches a child when it is ordered out. Reattach on show;
+        // otherwise quota/task panels silently become independent windows.
+        if companion.level != level { companion.level=level }
+        if companion.parent !== self { addChildWindow(companion, ordered: .above) }
+        if !companion.isVisible { companion.orderFrontRegardless() }
+    }
+
+    /// Recover unexpected order-out/transparent states, but never undo a user
+    /// hide, fullscreen auto-hide, or intentional OBS background capture.
+    func ensurePresented(shouldBeVisible: Bool, raise: Bool = false) {
+        let s = CatSettings.shared
+        guard shouldBeVisible, !CatMenuTracking.isActive,
+              !(s.obsCaptureMode > 0 && s.obsHideDesktop) else { return }
+        let lostVisibility = !isVisible || alphaValue < 0.01
+        if lostVisibility {
+            NSLog("KuroCatWork: recovering pet window (visible=%d, alpha=%.2f)", isVisible ? 1 : 0, alphaValue)
+            alphaValue = 1
+            catView.needsDisplay = true
+        }
+        if lostVisibility || raise { orderFrontRegardless() }
+    }
 
     init() {
         let scale = CatSettings.shared.scale
@@ -546,6 +619,7 @@ final class OverlayWindow: NSPanel {
         hasShadow = false
         isMovable = false
         hidesOnDeactivate = false
+        isReleasedWhenClosed = false
         becomesKeyOnlyIfNeeded = true
         acceptsMouseMovedEvents = true
         ignoresMouseEvents = true
@@ -585,7 +659,8 @@ final class OverlayWindow: NSPanel {
         if CatSettings.shared.fullScreenOverlay {
             // popUpMenuWindow (101) stays reliably above WPS/Keynote slideshows, fullscreen apps and Dock
             // while remaining below Spotlight and system Force Quit dialogs.
-            level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.popUpMenuWindow)))
+            level = menuPresentationDepth > 0 ? .statusBar
+                : NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.popUpMenuWindow)))
             collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         } else {
             level = .floating

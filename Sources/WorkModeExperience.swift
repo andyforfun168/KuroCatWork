@@ -35,6 +35,11 @@ struct WorkInteractionPolicy {
 }
 final class WorkModeExperience: NSObject {
     static let shared = WorkModeExperience()
+    private let connectsLiveSources: Bool
+    init(connectsLiveSources: Bool = true) {
+        self.connectsLiveSources=connectsLiveSources
+        super.init()
+    }
     static let firstHintSeenKey="KuroCat.WorkModeGestureHintSeen.v2"
     weak var parent: OverlayWindow?
     let live=LiveWorkSources()
@@ -306,7 +311,7 @@ final class WorkModeExperience: NSObject {
                 connectionStarted=Date().timeIntervalSince1970;seenSources=[];pendingBirths=[]
                 for t in visibleTasks {promotions[t.id]=WorkPromotion(badgeID:-1,color:t.tool.color,captured:elapsed-2)}
                 for t in tools {let i=t == .codex ? 0:1;promotions.removeValue(forKey:i);pendingBirths.append(i)}
-                live.automaticDetectionEnabled=automaticTools;live.start(monitoredTools)
+                if connectsLiveSources {live.automaticDetectionEnabled=automaticTools;live.start(monitoredTools)}
             } else {live.stop()}
             lastMode=active
             if active {lastBusy=elapsed}
@@ -456,12 +461,13 @@ final class WorkModeExperience: NSObject {
             logicalBottom=InputEngine.shared.status.needsAttention ? CatRenderer.permissionPillRect.maxY+4 : CatRenderer.permissionPillRect.minY+4
         }
         var y=window.frame.maxY-(logicalBottom+height)*scale
-        if let safe=(window.screen ?? NSScreen.main)?.visibleFrame,y<safe.minY+4 {
+        if let safe=PetDisplayGeometry.screen(for:window.frame)?.visibleFrame,y<safe.minY+4 {
             let shift=safe.minY+4-y
             window.setFrameOrigin(CGPoint(x:window.frame.minX,y:window.frame.minY+shift));y+=shift
         }
         hint.setFrame(CGRect(x:window.frame.midX-106*scale,y:y,width:212*scale,height:height*scale),display:true)
-        hint.level=window.level;hint.alphaValue=window.alphaValue;hint.orderFrontRegardless()
+        hint.level=window.level;hint.alphaValue=window.alphaValue
+        window.showCompanionWindow(hint)
     }
     func updatePanels(window:OverlayWindow,dragging:Bool) {
         guard let panel,let v=panelView else{return}
@@ -480,7 +486,7 @@ final class WorkModeExperience: NSObject {
         v.needsDisplay=true
         guard !CatMenuTracking.isActive else { return }
         // Keep the complete work group visible when entering work mode or dropping near an edge.
-        if !dragging && window.isVisible,let safe=(window.screen ?? NSScreen.main)?.visibleFrame.insetBy(dx:8,dy:8) {
+        if !dragging && window.isVisible,let safe=PetDisplayGeometry.screen(for:window.frame)?.visibleFrame.insetBy(dx:8,dy:8) {
             let height:CGFloat=visibleTasks.isEmpty ? 40 : 80+CGFloat(min(visibleTasks.count,3)-1)*36
             let corners=[CGPoint(x:-102,y:-23),CGPoint(x:102,y:-23),CGPoint(x:-102,y:height),CGPoint(x:102,y:height)].map { local -> CGPoint in
                 let x=center.x+local.x*cos(angle)-local.y*sin(angle),y=center.y+local.x*sin(angle)+local.y*cos(angle)
@@ -494,10 +500,15 @@ final class WorkModeExperience: NSObject {
         // The companion window includes the cat's canvas so the SAME keycap can travel into a bar.
         let extra:CGFloat=220*scale
         let padding=Self.canvasPadding*scale
-        panel.setFrame(CGRect(x:window.frame.minX-padding,y:window.frame.minY-extra-padding,width:window.frame.width+2*padding,height:window.frame.height+extra+2*padding),display:false)
-        panel.level=window.level;tooltip?.level=window.level;panel.alphaValue=window.alphaValue*exitOpacity
+        let panelFrame=CGRect(x:window.frame.minX-padding,y:window.frame.minY-extra-padding,width:window.frame.width+2*padding,height:window.frame.height+extra+2*padding)
+        if panel.frame != panelFrame { panel.setFrame(panelFrame,display:false) }
+        if panel.level != window.level { panel.level=window.level }
+        if tooltip?.level != window.level { tooltip?.level=window.level }
+        panel.alphaValue=window.alphaValue*exitOpacity
         guard window.isVisible && window.alphaValue>0.01 else {panel.orderOut(nil);tooltip?.orderOut(nil);return}
-        panel.orderFrontRegardless()
+        // Child windows follow the parent. Re-raising every frame can compete
+        // with context menus and unnecessarily reorder the entire window group.
+        window.showCompanionWindow(panel)
         v.needsDisplay=true
         if isTransitioning {panel.ignoresMouseEvents=true;tooltip?.orderOut(nil);return}
         let pointer=panel.convertPoint(fromScreen:NSEvent.mouseLocation)
@@ -546,14 +557,14 @@ final class WorkModeExperience: NSObject {
         let row=CGRect(x:x-98*scale,y:y-25*scale,width:196*scale,height:50*scale)
         let protected=CGRect(x:window.frame.minX+126*scale,y:window.frame.maxY-245*scale,width:130*scale,height:200*scale)
         guard let frame=WorkHoverPlacement.frameOnScreen(anchor:row,avoiding:protected,preferredSize:CGSize(width:108*scale,height:(hasShort(tool) ? 140 : 89)*scale)) else{return}
-        tv.taskID=nil;tv.tool=tool;tv.needsDisplay=true;tooltip.setFrame(frame,display:true);tooltip.orderFrontRegardless()
+        tv.taskID=nil;tv.tool=tool;tv.needsDisplay=true;tooltip.setFrame(frame,display:true);window.showCompanionWindow(tooltip)
     }
     func showTaskTooltip(_ id:Int){
         guard let window=parent,let tooltip,let tv=tooltipView,let task=tasks.first(where:{$0.id==id}) else{return}
         let x=window.frame.minX+center.x*scale,y=window.frame.maxY-center.y*scale
         let row=CGRect(x:x-98*scale,y:y-70*scale,width:196*scale,height:50*scale)
         guard let frame=WorkHoverPlacement.frameOnScreen(anchor:row,avoiding:window.frame.insetBy(dx:window.frame.width*0.32,dy:window.frame.height*0.2),preferredSize:CGSize(width:128*scale,height:130*scale)) else{return}
-        tv.taskID=id;tv.tool=task.tool;tv.needsDisplay=true;tooltip.setFrame(frame,display:true);tooltip.orderFrontRegardless()
+        tv.taskID=id;tv.tool=task.tool;tv.needsDisplay=true;tooltip.setFrame(frame,display:true);window.showCompanionWindow(tooltip)
     }
     func action(_ hit:Hit) {
         guard !wasDragging else{return}
@@ -644,7 +655,8 @@ final class WorkPanelView:NSView {
     override func rightMouseDown(with event:NSEvent){
         guard let o=owner else{return}
         let menu=NSMenu();menu.addItem(o.menuItem())
-        CatMenuTracking.withTracking { NSMenu.popUpContextMenu(menu,with:event,for:self) }
+        guard let parent=o.parent else { return }
+        parent.presentContextMenu(menu,event:event,view:self)
     }
 }
 final class WorkTooltipView:NSView {
