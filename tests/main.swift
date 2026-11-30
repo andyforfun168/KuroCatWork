@@ -3,6 +3,15 @@ setbuf(stdout,nil)
 let workTestDefaults=UserDefaults(suiteName:"KuroCat.LiveValidation."+UUID().uuidString)!
 var count=0
 func check(_ value:Bool,_ name:String){if !value{print("FAILED:",name);fatalError(name)};count+=1}
+CatMenuTracking.withTracking {
+    check(CatMenuTracking.isActive,"Context menu suspends floating panel updates")
+    CatMenuTracking.withTracking {}
+    check(CatMenuTracking.isActive,"Closing nested menu keeps outer tracking active")
+}
+check(!CatMenuTracking.isActive,"Closing context menu restores normal updates")
+enum MenuTrackingTestError:Error { case cancelled }
+do { try CatMenuTracking.withTracking { throw MenuTrackingTestError.cancelled } } catch {}
+check(!CatMenuTracking.isActive,"Early menu exit cannot leave updates suspended")
 check(WorkInteractionPolicy.autonomousTyping(running:true,waiting:false,dragging:false,petting:false,realTyping:true),"Physical typing does not interrupt autonomous work")
 check(!WorkInteractionPolicy.autonomousTyping(running:true,waiting:true,dragging:false,petting:false,realTyping:true),"Awaiting still pauses autonomous work")
 check(!WorkInteractionPolicy.autonomousTyping(running:true,waiting:false,dragging:true,petting:false,realTyping:true),"Dragging still pauses autonomous work")
