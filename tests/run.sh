@@ -16,4 +16,4 @@ swiftc -module-cache-path "${TMPDIR:-/tmp}/kurocatwork-test-cache" \
   -framework AppKit -framework CoreGraphics -framework QuartzCore \
   -framework IOKit -framework ApplicationServices -framework WebKit -lsqlite3 \
   "$CHECK_DIR"/*.swift -o "$CHECK_DIR/check"
-"$CHECK_DIR/check" "$CHECK_DIR/work-mode-options.png"
+"$CHECK_DIR/check" "$CHECK_DIR/work-mode-options.png" "$@"

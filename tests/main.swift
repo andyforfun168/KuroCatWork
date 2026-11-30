@@ -210,7 +210,7 @@ _ = NSApplication.shared
 let menuTestMode=CatSettings.shared.isWorkMode
 CatSettings.shared.isWorkMode=false
 let menuTestWindow=OverlayWindow()
-let menuTestExperience=WorkModeExperience()
+let menuTestExperience=WorkModeExperience(connectsLiveSources:false)
 menuTestExperience.attach(to:menuTestWindow)
 let menuTestPhysics=menuTestWindow.catView.physics
 let menuTestTime=menuTestPhysics.time
@@ -223,7 +223,128 @@ CatMenuTracking.withTracking {
     check(menuTestWindow.frame==menuTestFrame,"Menu tracking leaves window placement alone")
 }
 menuTestExperience.hidePanels()
+let savedMenuOverlay=CatSettings.shared.fullScreenOverlay
+let savedMenuOBS=CatSettings.shared.obsCaptureMode
+let savedMenuOBSBackground=CatSettings.shared.obsHideDesktop
+CatSettings.shared.fullScreenOverlay=true
+CatSettings.shared.obsCaptureMode=0
+menuTestWindow.applyOBSMode()
+let originalMenuLevel=menuTestWindow.level
+menuTestWindow.beginMenuPresentation()
+check(menuTestWindow.level.rawValue < Int(CGWindowLevelForKey(.popUpMenuWindow)),"Pet stays below system context menu level")
+menuTestWindow.beginMenuPresentation()
+menuTestWindow.endMenuPresentation()
+check(CatMenuTracking.isActive && menuTestWindow.level.rawValue < originalMenuLevel.rawValue,"Nested menu cannot restore high window level too early")
+menuTestWindow.endMenuPresentation()
+check(!CatMenuTracking.isActive && menuTestWindow.level==originalMenuLevel,"Closing final menu restores requested window level")
+menuTestWindow.endMenuPresentation()
+check(!CatMenuTracking.isActive,"Duplicate close cannot corrupt tracking state")
+menuTestWindow.orderOut(nil)
+menuTestWindow.alphaValue=0
+menuTestWindow.ensurePresented(shouldBeVisible:false)
+check(!menuTestWindow.isVisible && menuTestWindow.alphaValue==0,"Recovery respects intentional hide")
+CatSettings.shared.obsCaptureMode=1;CatSettings.shared.obsHideDesktop=true
+menuTestWindow.ensurePresented(shouldBeVisible:true)
+check(!menuTestWindow.isVisible,"Recovery respects OBS background capture")
+CatSettings.shared.obsCaptureMode=0
+menuTestWindow.ensurePresented(shouldBeVisible:true)
+check(menuTestWindow.isVisible && menuTestWindow.alphaValue==1,"Unexpected invisible pet recovers without restart")
+let multiScreenStress=CommandLine.arguments.contains("--multi-screen-menu-stress")
+if CommandLine.arguments.contains("--menu-stress") || multiScreenStress {
+    NSApp.setActivationPolicy(.accessory)
+    NSApp.finishLaunching()
+    menuTestWindow.onMenuPresentationEnded = {
+        menuTestWindow.ensurePresented(shouldBeVisible:true)
+    }
+    // Exercise the same child-panel presentation path without network monitoring.
+    let menuCompanion=NSPanel(contentRect:menuTestWindow.frame.insetBy(dx:-40,dy:-40),styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
+    menuCompanion.isOpaque=false;menuCompanion.backgroundColor = .clear
+    menuCompanion.hidesOnDeactivate=false;menuCompanion.isReleasedWhenClosed=false
+    menuCompanion.ignoresMouseEvents=true;menuCompanion.level=menuTestWindow.level
+    menuTestWindow.showCompanionWindow(menuCompanion)
+    check(menuCompanion.parent === menuTestWindow,"Shown companion is attached to pet")
+    menuCompanion.orderOut(nil)
+    menuTestWindow.showCompanionWindow(menuCompanion)
+    check(menuCompanion.parent === menuTestWindow && menuCompanion.isVisible,"Hidden companion reattaches when shown again")
+    let originalTools=workTestDefaults.string(forKey:"KuroCat.WorkTools")
+    if multiScreenStress {
+        workTestDefaults.set("codex",forKey:"KuroCat.WorkTools")
+        workTestDefaults.set(true,forKey:WorkModeExperience.firstHintSeenKey)
+        CatSettings.shared.isWorkMode=true
+        menuTestExperience.tasks=[WorkTaskRecord(id:50,tool:.codex,title:"Local menu validation",state:.running,started:Date().timeIntervalSince1970-7200,changed:Date().timeIntervalSince1970)]
+        // Exercise more than an hour of work animation updates without real waits,
+        // real account connections, or rendering 120,000 desktop frames.
+        for _ in 0..<120000 {menuTestExperience.step(dt:1.0/30,window:menuTestWindow)}
+        check(menuTestExperience.elapsed>3600,"Work mode advances beyond one hour before cross-display menu tests")
+    }
+    var menuFrames=0
+    let cycles=multiScreenStress ? 60:30
+    for cycle in 0..<cycles {
+        if multiScreenStress {
+            let screens=NSScreen.screens
+            let safe=screens[cycle%screens.count].visibleFrame
+            menuTestWindow.setFrameOrigin(CGPoint(x:safe.midX-menuTestWindow.frame.width/2,y:safe.midY-menuTestWindow.frame.height/2))
+            menuTestExperience.updatePanels(window:menuTestWindow,dragging:false)
+        }
+        let menu=NSMenu()
+        if multiScreenStress && cycle%3==1 {
+            let item=NSMenuItem()
+            item.view=SizeDirectionMenuView(english:cycle%2==0,scale:1.3,rotation:0,onScale:{_ in},onRotation:{_ in})
+            menu.minimumWidth=310;menu.addItem(item)
+        } else {menu.addItem(withTitle:"KuroCatWork menu validation",action:nil,keyEquivalent:"")}
+        var tick=0
+        let timer=Timer(timeInterval:1.0/60,repeats:true) { _ in
+            tick+=1;menuFrames+=1
+            if tick==1,let controls=menu.items.first?.view {
+                controls.layoutSubtreeIfNeeded()
+                check(controls.subviews.allSatisfy{controls.bounds.contains($0.frame)},"Native menu host keeps sliders, values and reset inside bounds")
+                check(controls.visibleRect.width>=controls.bounds.width-1 && controls.visibleRect.height>=controls.bounds.height-1,"Native menu host does not crop custom controls")
+            }
+            menuTestExperience.step(dt:1.0/60,window:menuTestWindow)
+            menuTestWindow.catView.needsDisplay=true
+            menuTestWindow.catView.displayIfNeeded()
+            if tick==3 {
+                if cycle==10 { menuTestWindow.orderOut(nil) }
+                if cycle==20 { menuTestWindow.alphaValue=0 }
+                menu.cancelTracking()
+            }
+        }
+        RunLoop.main.add(timer,forMode:.common)
+        let event=NSEvent.mouseEvent(with:.rightMouseDown,location:CGPoint(x:180,y:160),modifierFlags:[],timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:menuTestWindow.windowNumber,context:nil,eventNumber:cycle,clickCount:1,pressure:1)!
+        menuTestWindow.presentContextMenu(menu,event:event,view:menuTestWindow.catView)
+        timer.invalidate()
+        check(!CatMenuTracking.isActive && menuTestWindow.isVisible && menuTestWindow.alphaValue==1,"Repeated real context menu preserves pet visibility")
+    }
+    check(menuFrames>=cycles*3,"Common-mode animation timer runs inside real context menus")
+    menuTestWindow.showCompanionWindow(menuCompanion)
+    check(menuCompanion.level==menuTestWindow.level,"Companion and pet restore one consistent window level")
+    menuCompanion.orderOut(nil)
+    if multiScreenStress {
+        menuTestExperience.shutdown()
+        CatSettings.shared.isWorkMode=false
+        if let originalTools {workTestDefaults.set(originalTools,forKey:"KuroCat.WorkTools")}
+        else {workTestDefaults.removeObject(forKey:"KuroCat.WorkTools")}
+    }
+    print("Real context-menu stress cycles:",cycles,"animation frames:",menuFrames,"displays:",NSScreen.screens.count)
+}
+menuTestWindow.orderOut(nil)
+CatSettings.shared.fullScreenOverlay=savedMenuOverlay
+CatSettings.shared.obsCaptureMode=savedMenuOBS
+CatSettings.shared.obsHideDesktop=savedMenuOBSBackground
 CatSettings.shared.isWorkMode=menuTestMode
+let macDisplayFrames=[CGRect(x:0,y:0,width:2560,height:1440),CGRect(x:457,y:-993,width:1512,height:993)]
+check(PetDisplayGeometry.screenIndex(for:CGRect(x:732,y:-647,width:480,height:427),frames:macDisplayFrames)==1,"Select lower MacBook display using negative screen coordinates")
+check(PetDisplayGeometry.screenIndex(for:CGRect(x:100,y:500,width:480,height:427),frames:macDisplayFrames)==0,"Select external display from actual pet geometry")
+check(PetDisplayGeometry.menuPoint(CGPoint(x:900,y:-600),frames:macDisplayFrames)==CGPoint(x:900,y:-600),"Menu position preserves negative display coordinates")
+for english in [false,true] {
+    let adjustment=SizeDirectionMenuView(english:english,scale:1.33,rotation:-180,onScale:{_ in},onRotation:{_ in})
+    for width:CGFloat in [230,292,310,400] {
+        adjustment.setFrameSize(NSSize(width:width,height:154));adjustment.layoutSubtreeIfNeeded()
+        check(adjustment.subviews.allSatisfy{adjustment.bounds.contains($0.frame)},"Menu sliders, values and reset stay inside resized menu")
+        let values=adjustment.subviews.compactMap{$0 as? NSTextField}.map{$0.stringValue}
+        check(values.contains("133%") && values.contains("-180°"),"Menu value labels remain present in both languages")
+    }
+}
 let settingsUI=SettingsWindowController()
 func descendants(_ view:NSView)->[NSView] {[view]+view.subviews.flatMap{descendants($0)}}
 let controls=descendants(settingsUI.window!.contentView!)
