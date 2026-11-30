@@ -59,6 +59,11 @@ echo "==> Creating Universal binary (arm64 + x86_64)..."
 lipo -create "$TMP_BIN_DIR/${APP_NAME}_arm64" "$TMP_BIN_DIR/${APP_NAME}_x86_64" -output "$MACOS_DIR/$APP_NAME"
 lipo -info "$MACOS_DIR/$APP_NAME"
 
+# Finder metadata can be carried over when reusing a migrated local build.
+# Remove only attributes rejected by codesign, leaving security attributes intact.
+xattr -dr com.apple.FinderInfo "$APP_BUNDLE" 2>/dev/null || true
+xattr -dr com.apple.ResourceFork "$APP_BUNDLE" 2>/dev/null || true
+
 # Keep a consistent signing identity across builds so macOS can match privacy grants.
 # Switching identities can require granting Input Monitoring again. Order of preference:
 #   1. $KUROCAT_SIGN_IDENTITY (CI imports the shared certificate and sets this)
