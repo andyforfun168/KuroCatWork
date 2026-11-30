@@ -444,6 +444,7 @@ final class WorkModeExperience: NSObject {
         !seen
     }
     func updateFirstHint(window:OverlayWindow){
+        guard !CatMenuTracking.isActive else { return }
         guard let hint=firstHint,window.isVisible,window.alphaValue>0.01,
               Self.shouldShowFirstHint(seen:UserDefaults.standard.bool(forKey:Self.firstHintSeenKey),needsPermission:InputEngine.shared.status.needsAttention,workMode:CatSettings.shared.isWorkMode) else {firstHint?.orderOut(nil);return}
         let scale=window.frame.width/360,height:CGFloat=20
@@ -474,6 +475,10 @@ final class WorkModeExperience: NSObject {
         angle+=(desired-angle)*0.18
         singleWidth+=(tools.count==1 ? 190-singleWidth : 90-singleWidth)*0.16
         quotaX+=(tools.count==1 ? -quotaX : -49-quotaX)*0.16
+        // Keep painting quota/task animations without reordering or resizing
+        // floating windows underneath AppKit's tracking menu.
+        v.needsDisplay=true
+        guard !CatMenuTracking.isActive else { return }
         // Keep the complete work group visible when entering work mode or dropping near an edge.
         if !dragging && window.isVisible,let safe=(window.screen ?? NSScreen.main)?.visibleFrame.insetBy(dx:8,dy:8) {
             let height:CGFloat=visibleTasks.isEmpty ? 40 : 80+CGFloat(min(visibleTasks.count,3)-1)*36

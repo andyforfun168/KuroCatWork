@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 
 // AppKit tracks menus in a nested run loop. Keep common-mode render/watchdog
 // timers from raising our floating panels over the menu during that interval.
+// Physics, input sampling and drawing must continue while tracking.
 enum CatMenuTracking {
     private(set) static var depth = 0
     static var isActive: Bool { depth > 0 }

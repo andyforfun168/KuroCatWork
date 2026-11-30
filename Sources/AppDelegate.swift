@@ -160,15 +160,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
             guard let self, self.isPetVisible else { return }
             let now = CACurrentMediaTime()
-            guard !CatMenuTracking.isActive else {
-                self.lastFrameTime = now
-                return
-            }
             let dt = CGFloat(now - self.lastFrameTime)
             self.lastFrameTime = now
 
             // Fullscreen auto-hide check (~2Hz)
-            if now - self.lastFullscreenCheckTime > 0.5 {
+            if !CatMenuTracking.isActive && now - self.lastFullscreenCheckTime > 0.5 {
                 self.lastFullscreenCheckTime = now
                 let s = CatSettings.shared
                 let obsBg = (s.obsCaptureMode > 0 && s.obsHideDesktop)
@@ -193,8 +189,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let wasBlinking = physics.isBlinking
             let wasYawning = physics.isYawning
             WorkModeExperience.shared.step(dt: dt, window: self.overlayWindow)
-            view.alignScruffBackToCursor()
-            view.updateHoverAndClickThrough()
+            // Menu tracking must not stop physics, input or drawing. Only defer
+            // window placement and hit-routing changes until AppKit closes it.
+            if !CatMenuTracking.isActive {
+                view.alignScruffBackToCursor()
+                view.updateHoverAndClickThrough()
+            }
 
             // Track the mouse at 60 Hz. Ordinary movement away from the pet can share the idle redraw cadence.
             let lastDirectInput = max(input.lastKeyActivityTime, input.lastMouseClickTime, self.lastDemoKeyTime)
