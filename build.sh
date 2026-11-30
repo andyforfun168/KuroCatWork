@@ -23,6 +23,7 @@ SWIFT_SOURCES=(
     "$ROOT/Sources/CatPhysics.swift"
     "$ROOT/Sources/CatRenderer.swift"
     "$ROOT/Sources/CoatPatterns.swift"
+    "$ROOT/Sources/PetDisplayGeometry.swift"
     "$ROOT/Sources/WorkHoverPlacement.swift"
     "$ROOT/Sources/WorkPanelDrawing.swift"
     "$ROOT/Sources/WorkTypingCadence.swift"
