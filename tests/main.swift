@@ -4,14 +4,14 @@ let workTestDefaults=UserDefaults(suiteName:"KuroCat.LiveValidation."+UUID().uui
 var count=0
 func check(_ value:Bool,_ name:String){if !value{print("FAILED:",name);fatalError(name)};count+=1}
 CatMenuTracking.withTracking {
-    check(CatMenuTracking.isActive,"Context menu suspends floating panel updates")
+    check(CatMenuTracking.isActive,"Context menu protects floating window ordering")
     CatMenuTracking.withTracking {}
     check(CatMenuTracking.isActive,"Closing nested menu keeps outer tracking active")
 }
 check(!CatMenuTracking.isActive,"Closing context menu restores normal updates")
 enum MenuTrackingTestError:Error { case cancelled }
 do { try CatMenuTracking.withTracking { throw MenuTrackingTestError.cancelled } } catch {}
-check(!CatMenuTracking.isActive,"Early menu exit cannot leave updates suspended")
+check(!CatMenuTracking.isActive,"Early menu exit cannot leave window protection active")
 check(WorkInteractionPolicy.autonomousTyping(running:true,waiting:false,dragging:false,petting:false,realTyping:true),"Physical typing does not interrupt autonomous work")
 check(!WorkInteractionPolicy.autonomousTyping(running:true,waiting:true,dragging:false,petting:false,realTyping:true),"Awaiting still pauses autonomous work")
 check(!WorkInteractionPolicy.autonomousTyping(running:true,waiting:false,dragging:true,petting:false,realTyping:true),"Dragging still pauses autonomous work")
@@ -206,6 +206,24 @@ check(WorkSounds.normalizedVolume(.nan,fallback:0.16)==0.16,"Invalid saved volum
 WorkSounds.shared.keyboardVolume=0.33;WorkSounds.shared.meowVolume=0.72
 check(WorkSounds().keyboardVolume==0.33 && WorkSounds().meowVolume==0.72,"Independent sound volumes persist")
 _ = NSApplication.shared
+// Exercise the real physics/work-panel path inside AppKit menu tracking.
+let menuTestMode=CatSettings.shared.isWorkMode
+CatSettings.shared.isWorkMode=false
+let menuTestWindow=OverlayWindow()
+let menuTestExperience=WorkModeExperience()
+menuTestExperience.attach(to:menuTestWindow)
+let menuTestPhysics=menuTestWindow.catView.physics
+let menuTestTime=menuTestPhysics.time
+let menuTestFrame=menuTestWindow.frame
+CatMenuTracking.withTracking {
+    menuTestPhysics.triggerKeyDown(.space,forceBadge:true)
+    menuTestExperience.step(dt:1.0/60,window:menuTestWindow)
+    check(menuTestPhysics.time>menuTestTime,"Physics advances while context menu tracks")
+    check(!menuTestPhysics.floatingKeycaps.isEmpty,"Typing keycaps remain live while context menu tracks")
+    check(menuTestWindow.frame==menuTestFrame,"Menu tracking leaves window placement alone")
+}
+menuTestExperience.hidePanels()
+CatSettings.shared.isWorkMode=menuTestMode
 let settingsUI=SettingsWindowController()
 func descendants(_ view:NSView)->[NSView] {[view]+view.subviews.flatMap{descendants($0)}}
 let controls=descendants(settingsUI.window!.contentView!)
