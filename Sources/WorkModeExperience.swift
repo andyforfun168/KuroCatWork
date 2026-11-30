@@ -636,7 +636,11 @@ final class WorkPanelView:NSView {
         let p=convert(event.locationInWindow,from:nil)
         if let hit=o.hit(o.toPanel(CGPoint(x:p.x/o.scale-WorkModeExperience.canvasPadding,y:p.y/o.scale-WorkModeExperience.canvasPadding))){o.action(hit)}
     }
-    override func rightMouseDown(with event:NSEvent){guard let o=owner else{return};let menu=NSMenu();menu.addItem(o.menuItem());NSMenu.popUpContextMenu(menu,with:event,for:self)}
+    override func rightMouseDown(with event:NSEvent){
+        guard let o=owner else{return}
+        let menu=NSMenu();menu.addItem(o.menuItem())
+        CatMenuTracking.withTracking { NSMenu.popUpContextMenu(menu,with:event,for:self) }
+    }
 }
 final class WorkTooltipView:NSView {
     weak var owner:WorkModeExperience?

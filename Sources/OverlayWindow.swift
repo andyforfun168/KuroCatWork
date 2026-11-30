@@ -2,6 +2,20 @@ import Foundation
 import AppKit
 import UniformTypeIdentifiers
 
+// AppKit tracks menus in a nested run loop. Keep common-mode render/watchdog
+// timers from raising our floating panels over the menu during that interval.
+enum CatMenuTracking {
+    private(set) static var depth = 0
+    static var isActive: Bool { depth > 0 }
+    static func begin() { depth += 1 }
+    static func end() { depth = max(0, depth - 1) }
+    static func withTracking<T>(_ body: () throws -> T) rethrows -> T {
+        begin()
+        defer { end() }
+        return try body()
+    }
+}
+
 enum CatClickAction { case none, pickup, switchMode }
 enum CatClickPolicy {
     static func action(zone:CatHitZone,clickCount:Int)->CatClickAction {

@@ -35,7 +35,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         catView.onRightClickMenu = { [weak self] event in
             guard let self else { return }
             let menu = self.buildMenu()
-            NSMenu.popUpContextMenu(menu, with: event, for: self.overlayWindow.catView)
+            CatMenuTracking.withTracking {
+                NSMenu.popUpContextMenu(menu, with: event, for: self.overlayWindow.catView)
+            }
         }
         catView.onDropSkinFiles = { [weak self] urls in
             for url in urls { self?.importDroppedFile(from: url) }
@@ -158,6 +160,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
             guard let self, self.isPetVisible else { return }
             let now = CACurrentMediaTime()
+            guard !CatMenuTracking.isActive else {
+                self.lastFrameTime = now
+                return
+            }
             let dt = CGFloat(now - self.lastFrameTime)
             self.lastFrameTime = now
 
@@ -230,6 +236,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.delegate = self
         statusItem.menu = menu
     }
+
+    func menuWillOpen(_ menu: NSMenu) { CatMenuTracking.begin() }
+    func menuDidClose(_ menu: NSMenu) { CatMenuTracking.end() }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
@@ -509,7 +518,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func syncWindowTopmost() {
-        guard let overlayWindow, isPetVisible, !hiddenByFullscreen else { return }
+        guard !CatMenuTracking.isActive, let overlayWindow, isPetVisible, !hiddenByFullscreen else { return }
         let s = CatSettings.shared
         let obsBg = (s.obsCaptureMode > 0 && s.obsHideDesktop)
         if obsBg { return }
